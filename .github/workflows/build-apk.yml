@@ -47,6 +47,11 @@ jobs:
           cd ..
           python3 scripts/build-data.py lamed-plus www
 
+      - name: three.js for the 3D journey map
+        run: |
+          mkdir -p www/vendor
+          cp node_modules/three/build/three.module.js node_modules/three/build/three.core.js www/vendor/
+
       - name: Tests (logic + data)
         run: npm test
 

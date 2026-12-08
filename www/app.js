@@ -15,6 +15,9 @@
   let progress = store.get('progress', {});
   let streak = store.get('streak', null);
   let history = store.get('history', {});
+  // המסע: אילו תחנות הושלמו, אילו תחנות חזרה עברת, והאם עברת מבחן דמה
+  let journey = Object.assign({ done: {}, review: {}, examPassed: false }, store.get('journey', {}));
+  const saveJourney = () => store.set('journey', journey);
   let settings = Object.assign({
     len: 5, fs: 'normal', spacing: false, autoRead: false, rate: 'normal',
     remind: false, remindHour: 19, remindMin: 0, examUnlockedOnce: false
@@ -146,13 +149,15 @@
     if (cleanup) { cleanup(); cleanup = null; }
     speech.stop();
     screen = name;
+    hideJourney();
     window.scrollTo(0, 0);
     ({ home: renderHome, session: startSession, exam: startExam, settings: renderSettings, info: renderInfo, topics: renderTopics, audio: startAudio }[name])(arg);
   }
   if (P.App) {
     P.App.addListener('backButton', () => {
       if (!document.getElementById('modal').hidden) return closeModal();
-      if (screen === 'home') P.App.exitApp();
+      if (screen === 'home' && homeTab === 'dash') { homeTab = 'map'; go('home'); }
+      else if (screen === 'home') P.App.exitApp();
       else if (screen === 'session' || screen === 'exam' || screen === 'audio') confirmQuit();
       else go('home');
     });
@@ -165,9 +170,24 @@
     });
   }
 
-  // ---------- מסך בית ----------
+  // ---------- מסך בית: המסע / לוח ----------
+  let homeTab = 'map';
   function renderHome() {
+    if (homeTab === 'map') renderJourney(); else renderDash();
+    showTabs();
+  }
+  function showTabs() {
+    const t = document.getElementById('tabs');
+    t.hidden = false; document.body.classList.add('has-tabs');
+    t.querySelectorAll('button').forEach(b => {
+      b.classList.toggle('on', b.dataset.tab === homeTab);
+      b.onclick = () => { if (homeTab !== b.dataset.tab) { homeTab = b.dataset.tab; go('home'); } };
+    });
+  }
+
+  function renderDash() {
     const S = snapshot();
+    const jev = JOURNEY.evaluate(Q, progress, journey, S);
     const week = SRS.weeklyGain(history, S.known);
     const st = SRS.currentStreak(streak);
     const dueCount = Q.filter(q => SRS.isDue(progress[q.id], Date.now())).length;
@@ -183,6 +203,7 @@
       <h1>תאוריה בקטנה</h1>
       <p class="muted">${seen === 0 ? 'כמה דקות ביום. שאלה אחת בכל פעם.' : dueCount ? dueCount + ' שאלות מחכות לחזרה' : 'אין חזרות שמחכות — אפשר ללמוד חדשות'}</p>
 
+      ${journeyMini(jev)}
       <button class="btn big" id="b-go">▶ תן לי משהו</button>
       <p class="muted center">${settings.len} שאלות · בערך ${Math.max(1, Math.round(settings.len * 0.6))} דקות</p>
 
@@ -203,6 +224,7 @@
       <button class="btn ghost" id="b-exam">📝 מבחן דמה (30 שאלות)</button>
     `;
     app.querySelector('#b-go').onclick = () => go('session', {});
+    app.querySelector('#b-journey').onclick = () => { homeTab = 'map'; go('home'); };
     app.querySelector('#b-topics').onclick = () => go('topics');
     app.querySelector('#b-settings').onclick = () => go('settings');
     app.querySelector('#b-info').onclick = () => go('info');
@@ -275,8 +297,12 @@
   }
 
   function startSession(opts) {
-    let items = SRS.pickSession(Q, progress, settings.len, { topic: opts.topic, mistakes: opts.mistakes })
-      .map(q => ({ q, kind: chooseKind(q), retry: false }));
+    const station = opts.station ? JOURNEY.BY_ID[opts.station] : null;
+    let picked;
+    if (station && station.kind === 'review') picked = JOURNEY.pickReview(Q, progress, station, Math.max(6, settings.len));
+    else if (station) picked = SRS.pickSession(Q, progress, settings.len, { stations: [station.id] });
+    else picked = SRS.pickSession(Q, progress, settings.len, { topic: opts.topic, mistakes: opts.mistakes });
+    let items = picked.map(q => ({ q, kind: chooseKind(q), retry: false }));
     if (!items.length) { toast('אין שאלות כאן כרגע 🙂'); return go('home'); }
     const results = [];   // true/false לכל פריט
     let i = 0;
@@ -406,17 +432,27 @@
       items.forEach((it, k) => { if (!it.retry) { total++; if (results[k]) firstOk++; } });
       const after = snapshot();
       const st = SRS.currentStreak(streak);
+      const station = opts.station ? JOURNEY.BY_ID[opts.station] : null;
+      if (station && station.kind === 'review' && firstOk >= JOURNEY.reviewPass(total)) { journey.review[station.id] = true; saveJourney(); }
+      const jr = journeyAfter(after);
       app.innerHTML = `
-        <div class="done-emoji">${firstOk === total ? '🏆' : firstOk >= total / 2 ? '🎉' : '💪'}</div>
-        <h1 class="center">סיימת!</h1>
+        ${jr.newly.length ? '<div class="confetti"></div>' : ''}
+        <div class="done-emoji">${jr.newly.length ? '🚩' : firstOk === total ? '🏆' : firstOk >= total / 2 ? '🎉' : '💪'}</div>
+        <h1 class="center">${jr.newly.length ? (jr.newly.length > 1 ? 'תחנות ' + jr.newly.join(', ') + ' הושלמו!' : 'תחנה ' + jr.newly[0] + ' הושלמה!') : 'סיימת!'}</h1>
         <div class="big-score">${firstOk}/${total}</div>
+        ${journeyResult(station, jr, firstOk, total)}
         ${progressSummary(before, after)}
         ${st > 1 ? `<p class="center streak">🔥 ${st} ימים ברצף</p>` : ''}
         <div class="grow"></div>
-        <button class="btn" id="b-more">עוד סבב</button>
-        <button class="btn ghost" id="b-home">מספיק להיום 👋</button>`;
-      app.querySelector('#b-more').onclick = () => go('session', opts);
-      app.querySelector('#b-home').onclick = () => go('home');
+        ${jr.newly.length ? '<button class="btn big" id="b-map">ממשיכים במסע ⛰️</button>' : ''}
+        <button class="btn${jr.newly.length ? ' ghost' : ''}" id="b-more">${station && !jr.newly.length ? 'עוד סבב בתחנה' : 'עוד סבב'}</button>
+        <button class="btn ghost" id="b-home">${station && !jr.newly.length ? '🗺️ חזרה למסע' : 'מספיק להיום 👋'}</button>`;
+      if (jr.newly.length) { confetti(); celebrateSound(); }
+      const bm = app.querySelector('#b-map'); if (bm) bm.onclick = () => { homeTab = 'map'; go('home'); };
+      // אחרי שתחנה הושלמה, "עוד סבב" ממשיך לתחנה הבאה
+      const nextOpts = station && jr.newly.length && jr.ev.current && JOURNEY.BY_ID[jr.ev.current].kind !== 'summit' ? { station: jr.ev.current } : opts;
+      app.querySelector('#b-more').onclick = () => go('session', nextOpts);
+      app.querySelector('#b-home').onclick = () => { if (station) homeTab = 'map'; go('home'); };
     }
 
     show();
@@ -516,17 +552,21 @@
       streak = SRS.updateStreak(streak); save();
       const after = snapshot();
       const pass = ok >= 26;
-      app.innerHTML = `<div class="done-emoji">${pass ? '🚗' : '📚'}</div>
+      if (pass && !journey.examPassed) { journey.examPassed = true; saveJourney(); }
+      const jr = journeyAfter(after);
+      app.innerHTML = `${jr.newly.length ? '<div class="confetti"></div>' : ''}<div class="done-emoji">${pass ? '🚗' : '📚'}</div>
         <h1 class="center">${pass ? 'עברת!' : 'עוד לא — אבל מתקרבים'}</h1>
         <div class="big-score">${ok}/30</div>
         <p class="center muted">צריך 26 כדי לעבור</p>
+        ${journeyResult(null, jr, ok, 30)}
         ${progressSummary(before, after)}
-        <button class="btn" id="b-home">לבית</button>
+        <button class="btn" id="b-home">${jr.newly.length ? 'ממשיכים במסע ⛰️' : 'לבית'}</button>
         ${wrong.length ? '<h2>מה פספסת</h2>' + wrong.map(q => `<div class="card mistake"><b>${esc(q.q)}</b>
           ${q.img ? `<img class="qimg" src="img/${q.img}">` : ''}
           <p>✅ ${esc(q.o[q.c])}</p>${answers[q.id] !== undefined ? `<p class="muted">❌ ענית: ${esc(q.o[answers[q.id]])}</p>` : '<p class="muted">לא נענתה</p>'}
           ${q.e ? `<p class="muted">💡 ${esc(q.e)}</p>` : ''}${signNotes(q)}</div>`).join('') : ''}`;
-      app.querySelector('#b-home').onclick = () => go('home');
+      if (jr.newly.length) { confetti(); celebrateSound(); }
+      app.querySelector('#b-home').onclick = () => { if (jr.newly.length) homeTab = 'map'; go('home'); };
       cleanup = null;
     }
 
@@ -614,7 +654,7 @@
     app.querySelector('#b-reset').onclick = () => modal(`<h2>לאפס הכול?</h2><p>כל ההתקדמות והרצף יימחקו.</p>
       <button class="btn" id="m-no">לא, טעות</button><button class="btn ghost" id="m-yes" style="color:var(--bad)">כן, לאפס</button>`, m => {
       m.querySelector('#m-no').onclick = closeModal;
-      m.querySelector('#m-yes').onclick = () => { progress = {}; streak = null; history = {}; settings.examUnlockedOnce = false; save(); closeModal(); toast('אופס. מתחילים מחדש'); go('home'); };
+      m.querySelector('#m-yes').onclick = () => { progress = {}; streak = null; history = {}; settings.examUnlockedOnce = false; save(); journey = { done: {}, review: {}, examPassed: false }; saveJourney(); homeTab = 'map'; closeModal(); toast('אופס. מתחילים מחדש'); go('home'); };
     });
   }
 
@@ -632,6 +672,222 @@
       }] });
       if (announce) toast('תזכורת נקבעה ל-' + String(settings.remindHour).padStart(2, '0') + ':' + String(settings.remindMin).padStart(2, '0'));
     } catch (e) { toast('לא הצלחתי לקבוע תזכורת'); }
+  }
+
+  // ---------- המסע ----------
+  const J = JOURNEY;
+  const jEl = document.getElementById('journey');
+  let mountain = null, mountainFailed = false, focused = null, jev = null, pendingWalk = null, hintHidden = false;
+
+  // מעריך את המסע אחרי סבב, שומר תחנות שהושלמו, ומכין אנימציית נסיעה לתחנה הבאה
+  function journeyAfter(S) {
+    const ev = J.evaluate(Q, progress, journey, S);
+    if (ev.newlyDone.length) {
+      journey.done = ev.done; saveJourney();
+      pendingWalk = { from: ev.newlyDone[0], to: ev.current || 30 };
+    }
+    return { ev, newly: ev.newlyDone };
+  }
+
+  // שורת "איפה אני במסע" במסך סיום
+  function journeyResult(station, jr, ok, total) {
+    const ev = jr.ev;
+    let html = '';
+    if (jr.newly.length) {
+      const next = ev.current ? J.BY_ID[ev.current] : null;
+      const zFrom = J.zoneOf(jr.newly[0]), zTo = next ? J.zoneOf(next.id) : null;
+      html += `<div class="card next-box">${zTo && zFrom.id !== zTo.id ? `<div class="nz">🗺️ אזור חדש נפתח: <b>${zTo.he}</b></div>` : ''}
+        ${next ? `התחנה הבאה: <b>${next.icon} ${next.id} · ${esc(next.name)}</b>` : 'הגעת לפסגה! אתה מוכן למבחן התאוריה. 🏔️🪪'}</div>`;
+    } else if (station && station.kind === 'learn') {
+      const li = ev.info[station.id];
+      const left = Math.max(0, li.goal - li.known);
+      html += `<div class="card"><div class="stat-row"><span>${station.icon} ${esc(station.name)}</span><b><span dir="ltr">${li.known} / ${li.goal}</span></b></div>
+        <div class="bar"><i style="width:${Math.min(100, li.known / li.goal * 100).toFixed(1)}%"></i></div>
+        <p class="muted">${left ? `עוד ${left} שאלות שאתה יודע — והתחנה נפתחת.` : 'עברת את היעד של התחנה ✓'}</p></div>`;
+    } else if (station && station.kind === 'review' && !jr.ev.done[station.id]) {
+      html += `<div class="card"><p>${station.icon} כדי לעבור את תחנת החזרה צריך <b>${J.reviewPass(total)}</b> מתוך ${total} בניסיון הראשון. היה ${ok}.</p>
+        <p class="muted">כל סבב שם קודם את הטעויות — הן הולכות ומתמעטות.</p></div>`;
+    }
+    return html;
+  }
+
+  // כרטיס קטן במסך הלוח
+  function journeyMini(ev) {
+    const cur = ev.current ? J.BY_ID[ev.current] : null;
+    const doneN = J.STATIONS.filter(s => ev.status[s.id] === 'done' || ev.status[s.id] === 'weak').length;
+    return `<button class="topic" id="b-journey"><span class="name">🗺️ המסע לרישיון<br><span class="muted">${cur ? `תחנה ${cur.id}/30 · ${cur.icon} ${esc(cur.name)}` : 'הגעת לפסגה 🏔️'}</span></span>
+      <span class="bar"><i style="width:${(doneN / 30 * 100).toFixed(1)}%"></i></span><span class="pct"><span dir="ltr">${doneN}/30</span></span></button>`;
+  }
+
+  function hideJourney() {
+    jEl.hidden = true;
+    app.hidden = false;
+    document.getElementById('tabs').hidden = true;
+    document.body.classList.remove('has-tabs', 'on-map');
+    if (mountain) mountain.pause();
+  }
+
+  function renderJourney() {
+    app.innerHTML = ''; app.hidden = true;
+    jEl.hidden = false; document.body.classList.add('on-map');
+    const S = snapshot();
+    jev = J.evaluate(Q, progress, journey, S);
+    jev.S = S;
+    // תחנות שהושלמו מחוץ למסע (למשל ב"תן לי משהו") — נשמרות ומקבלות נסיעה
+    if (jev.newlyDone.length) {
+      journey.done = jev.done; saveJourney();
+      if (!pendingWalk) pendingWalk = { from: jev.newlyDone[0], to: jev.current || 30, announce: true };
+    }
+    const walk = pendingWalk; pendingWalk = null;
+    const cur = jev.current || 30;
+    if (focused === null || walk) focused = walk ? walk.to : cur;
+    renderHud();
+    renderStationCard();
+    withMountain(m => {
+      if (walk && walk.from !== walk.to) {
+        m.walkTo(walk.from, walk.to, () => {
+          m.setStatus(jev.status, cur);
+          const st = J.BY_ID[walk.to];
+          toast(walk.announce ? `🚩 תחנה ${walk.from} הושלמה! ממשיכים ל${st.name}` : `ברוך הבא לתחנה ${st.id}: ${st.name}`);
+        });
+        m.setStatus(jev.status, cur);
+      } else {
+        m.setStatus(jev.status, cur);
+        m.focusStation(focused, !m._shown);
+      }
+      m._shown = true;
+      m.resume();
+    });
+  }
+
+  function renderHud() {
+    const cur = jev.current ? J.BY_ID[jev.current] : null;
+    const doneN = J.STATIONS.filter(s => jev.status[s.id] === 'done' || jev.status[s.id] === 'weak').length;
+    document.getElementById('levelChip').innerHTML = cur
+      ? `תחנה <b>${cur.id}</b>/30 · ${J.zoneOf(cur.id).he} · מוכנות ${pctD(jev.S.readiness)}`
+      : `🏆 הגעת לפסגה · מוכנות ${pctD(jev.S.readiness)}`;
+    document.getElementById('pfill').style.width = (doneN / 30 * 100).toFixed(1) + '%';
+    document.getElementById('btnMe').onclick = () => { focused = jev.current || 30; mountain ? mountain.focusStation(focused) : renderStationCard(); renderStationCard(); };
+  }
+
+  function stationMeta(st) {
+    const s = jev.status[st.id];
+    if (st.kind === 'learn') {
+      const li = jev.info[st.id];
+      return `יודע <span dir="ltr">${li.known}/${li.goal}</span> · ${li.total} שאלות בתחנה`;
+    }
+    if (st.kind === 'review') return s === 'done' ? 'סבב חזרה על כל האזור · עברת ✓' : `סבב חזרה על כל האזור · צריך 80% בניסיון הראשון`;
+    return `סיכוי לעבור ${pctD(jev.S.passChance)} (צריך 70%) · מבחן דמה ${journey.examPassed ? '✓' : '✗'}`;
+  }
+  function stationLabel(st) {
+    const s = jev.status[st.id];
+    return s === 'done' ? '✅ הושלמה' : s === 'weak' ? '🔵 כדאי לחזור — טעית פה לאחרונה' : s === 'current' ? '🔥 התחנה הנוכחית שלך' : `🔒 נפתחת אחרי תחנה ${st.id - 1}`;
+  }
+
+  function renderStationCard() {
+    const st = J.BY_ID[focused] || J.BY_ID[1];
+    const s = jev.status[st.id];
+    const z = J.zoneOf(st.id);
+    const card = document.getElementById('stationCard');
+    const btn = s === 'locked' ? '<button class="btn small" disabled>🔒</button>'
+      : st.kind === 'summit' ? '<button class="btn small" id="btnEnter">📝 מבחן</button>'
+      : `<button class="btn small" id="btnEnter">${s === 'current' ? '▶ סבב' : '🔁 תרגול'}</button>`;
+    card.innerHTML = `<div class="sc-num ${s}">${st.id}</div>
+      <div class="sc-body" id="scBody">
+        <div class="sc-zone" style="color:${z.color}">${z.he} · אזור ${z.id}/6</div>
+        <div class="sc-name">${st.icon} ${esc(st.name)}</div>
+        <div class="sc-meta">${stationLabel(st)}</div>
+        <div class="sc-meta">${stationMeta(st)}</div>
+        ${st.kind === 'learn' ? `<div class="bar thin"><i style="width:${Math.min(100, jev.info[st.id].known / jev.info[st.id].goal * 100).toFixed(1)}%"></i></div>` : ''}
+      </div>${btn}`;
+    const b = document.getElementById('btnEnter');
+    if (b) b.onclick = () => enterStation(st.id);
+    document.getElementById('scBody').onclick = () => stationSheet(st.id);
+  }
+
+  function enterStation(id) {
+    const st = J.BY_ID[id];
+    if (jev.status[id] === 'locked') return toast(`התחנה נפתחת אחרי תחנה ${id - 1}`);
+    if (st.kind === 'summit') return examGate(jev.S.passChance);
+    go('session', { station: id });
+  }
+
+  // פרטי תחנה (לחיצה על תחנה בהר)
+  function stationSheet(id) {
+    const st = J.BY_ID[id];
+    const s = jev.status[id];
+    const z = J.zoneOf(id);
+    const what = st.kind === 'learn' ? `<p>סבבים קצרים רק מהנושא הזה. התחנה נפתחת כשאתה יודע <b>${jev.info[id].goal}</b> שאלות ממנה.</p>
+        <p class="muted">"יודע" = ענית נכון בפעם הראשונה, או תיקנת טעות ואז ענית נכון שוב ביום אחר. טעות מורידה את הספירה.</p>`
+      : st.kind === 'review' ? `<p>סבב מעורב מכל תחנות "${z.he}". קודם השאלות שטעית בהן, אחר כך מה שמחכה לחזרה.</p><p class="muted">עוברים ב-80% בניסיון הראשון.</p>`
+      : `<p>הפסגה = מוכן למבחן לפי המד החכם:</p><ul class="plain"><li>סיכוי לעבור 70% ומעלה (עכשיו: ${pctD(jev.S.passChance)})</li><li>לעבור מבחן דמה אחד — 26 מתוך 30 ${journey.examPassed ? '✓' : ''}</li></ul>`;
+    modal(`<div class="muted">${z.he} · תחנה ${id}/30</div><h2>${st.icon} ${esc(st.name)}</h2>
+      <p class="muted">${stationLabel(st)}</p>${what}
+      ${s === 'locked' ? '<button class="btn ghost" id="m-x">סגור</button>' : `<button class="btn" id="m-go">${st.kind === 'summit' ? '📝 למבחן דמה' : '▶ סבב בתחנה'}</button><button class="btn ghost" id="m-x">סגור</button>`}`, m => {
+      m.querySelector('#m-x').onclick = closeModal;
+      const g = m.querySelector('#m-go'); if (g) g.onclick = () => { closeModal(); enterStation(id); };
+    });
+  }
+
+  // טעינת ההר בתלת-ממד. אם אין WebGL — רשימת תחנות פשוטה
+  function withMountain(cb) {
+    if (mountainFailed) return renderStationList();
+    if (mountain) return cb(mountain);
+    const create = () => {
+      if (mountain || mountainFailed) return mountain && !jEl.hidden && cb(mountain);
+      try {
+        mountain = new window.Mountain(document.getElementById('map3d'), {
+          stations: J.STATIONS, zones: J.ZONES,
+          onSelect: id => { focused = id; renderStationCard(); stationSheet(id); },
+          onFocus: id => { focused = id; renderStationCard(); }
+        });
+        document.getElementById('map3d').addEventListener('pointerdown', () => {
+          if (!hintHidden) { hintHidden = true; document.getElementById('dragHint').classList.add('hide'); }
+        });
+        if (jEl.hidden) mountain.pause(); else cb(mountain);
+      } catch (e) {
+        mountainFailed = true; renderStationList();
+      }
+    };
+    if (window.Mountain) return create();
+    window.addEventListener('mountain-ready', create, { once: true });
+    setTimeout(() => { if (!window.Mountain && !mountainFailed) { mountainFailed = true; if (!jEl.hidden) renderStationList(); } }, 6000);
+  }
+
+  function renderStationList() {
+    const box = document.getElementById('map3d');
+    document.getElementById('dragHint').hidden = true;
+    document.getElementById('btnMe').hidden = true;
+    box.className = 'jlist';
+    box.innerHTML = J.ZONES.map(z => `<div class="jzone" style="color:${z.color}">${z.he}</div>` +
+      J.STATIONS.filter(s => s.id >= z.from && s.id <= z.to).map(s =>
+        `<button class="jrow ${jev.status[s.id]}" data-id="${s.id}"><span class="sc-num ${jev.status[s.id]}">${s.id}</span><span>${s.icon} ${esc(s.name)}</span></button>`).join('')).join('');
+    box.querySelectorAll('.jrow').forEach(b => b.onclick = () => { focused = +b.dataset.id; renderStationCard(); stationSheet(focused); });
+  }
+
+  // חגיגה
+  function confetti() {
+    const c = app.querySelector('.confetti'); if (!c) return;
+    for (let i = 0; i < 70; i++) {
+      const d = document.createElement('i');
+      d.style.left = Math.random() * 100 + '%';
+      d.style.animationDelay = Math.random() * 1.2 + 's';
+      d.style.background = ['#ffd166', '#ff8a2a', '#46d39a', '#6fb7ff', '#ff6b9a'][i % 5];
+      c.appendChild(d);
+    }
+    setTimeout(() => c.remove(), 4500);
+  }
+  function celebrateSound() {
+    haptic('ok');
+    try {
+      const ctx = new (window.AudioContext || window.webkitAudioContext)();
+      [[784, 0], [1046, 0.14]].forEach(([f, t]) => {
+        const o = ctx.createOscillator(), g = ctx.createGain();
+        o.frequency.value = f; g.gain.value = 0.08;
+        o.connect(g); g.connect(ctx.destination);
+        o.start(ctx.currentTime + t); o.stop(ctx.currentTime + t + 0.16);
+      });
+    } catch (e) { /* ignore */ }
   }
 
   // ---------- מידע ----------

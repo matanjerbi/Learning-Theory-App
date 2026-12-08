@@ -47,6 +47,7 @@
     const rnd = opts.rnd || Math.random;
     let pool = questions;
     if (opts.topic) pool = pool.filter(q => q.t === opts.topic);
+    if (opts.stations) pool = pool.filter(q => opts.stations.includes(q.s)); // תחנה במסע
     if (opts.mistakes) pool = pool.filter(q => progress[q.id] && progress[q.id].w > 0 && progress[q.id].b < 3);
 
     const due = pool.filter(q => isDue(progress[q.id], now))

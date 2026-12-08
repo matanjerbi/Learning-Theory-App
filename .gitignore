@@ -6,3 +6,5 @@ www/questions.js
 keystore/*.keystore
 lamed-plus/
 out/
+www/vendor/
+scripts/__pycache__/

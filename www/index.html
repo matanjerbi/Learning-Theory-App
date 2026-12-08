@@ -8,12 +8,30 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
+<div id="journey" class="journey" hidden>
+  <div id="map3d"></div>
+  <div class="hud-top">
+    <div class="brand">🏔️ המסע לרישיון</div>
+    <div class="level-chip" id="levelChip"></div>
+    <div class="pbar"><i id="pfill"></i></div>
+  </div>
+  <button class="fab" id="btnMe" aria-label="למיקום שלי">📍</button>
+  <div class="drag-hint" id="dragHint">גרור כדי לטייל בשביל</div>
+  <div class="station-card" id="stationCard"></div>
+</div>
 <div id="app"></div>
+<nav id="tabs" class="tabs" hidden>
+  <button data-tab="map"><span>🗺️</span>המסע</button>
+  <button data-tab="dash"><span>📊</span>מוכנות ותרגול</button>
+</nav>
 <div id="toast" class="toast" hidden></div>
 <div id="modal" class="modal" hidden></div>
 <script src="questions.js"></script>
 <script src="signs.js"></script>
 <script src="srs.js"></script>
+<script src="journey.js"></script>
 <script src="app.js"></script>
+<script type="importmap">{ "imports": { "three": "./vendor/three.module.js" } }</script>
+<script type="module" src="mountain.js"></script>
 </body>
 </html>
