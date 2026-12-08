@@ -75,6 +75,11 @@
     return '<span dir="ltr">' + (v > 0 ? '+' : '−') + fmtNum(v) + '</span>';
   };
   const plus = n => '<span dir="ltr">+' + n + '</span>';
+  // ציון צפוי במבחן = מוכנות × 30. הסיכוי לעבור מוצג רק מציון צפוי 22 — מתחת לזה הוא כמעט אפס ולא אומר כלום
+  const CHANCE_FROM = 22;
+  const expected = S => S.readiness * SRS.EXAM_N;
+  const expD = S => '<span dir="ltr">' + expected(S).toFixed(1) + ' / ' + SRS.EXAM_N + '</span>';
+  const showChance = S => expected(S) >= CHANCE_FROM;
   const num = n => n.toLocaleString('he-IL');
   const pick = arr => arr[Math.floor(Math.random() * arr.length)];
   const PRAISE = ['יפה!', 'בול!', 'מעולה!', 'נכון!', 'אלוף!', 'יש!'];
@@ -213,7 +218,8 @@
           <button class="btn ghost small" style="width:auto;margin:0" id="b-topics">לפי נושאים</button>
         </div>
         <div class="bar"><i style="width:${(S.readiness * 100).toFixed(2)}%"></i></div>
-        <div class="stat-row"><span>סיכוי לעבור (26 מתוך 30)</span><b>${pctD(S.passChance)}</b></div>
+        <div class="stat-row"><span>ציון צפוי במבחן (צריך 26)</span><b>${expD(S)}</b></div>
+        ${showChance(S) ? `<div class="stat-row"><span>סיכוי לעבור</span><b>${pctD(S.passChance)}</b></div>` : `<div class="stat-row"><span>סיכוי לעבור</span><span class="muted">יוצג מציון צפוי ${CHANCE_FROM}</span></div>`}
         <div class="stat-row"><span>שאלות שאתה יודע</span><b><span dir="ltr">${num(S.known)} / ${num(S.total)}</span> <span class="muted">(${pctD(S.known / S.total)})</span></b></div>
         <div class="stat-row"><span>קצב: ב-7 הימים האחרונים</span><b>${week > 0 ? plus(num(week)) + ' שאלות' : '—'}</b></div>
         ${missingTopics(S)}
@@ -229,14 +235,14 @@
     app.querySelector('#b-settings').onclick = () => go('settings');
     app.querySelector('#b-info').onclick = () => go('info');
     app.querySelector('#b-audio').onclick = () => go('audio', {});
-    app.querySelector('#b-exam').onclick = () => examGate(S.passChance);
+    app.querySelector('#b-exam').onclick = () => examGate(S);
     const bm = app.querySelector('#b-mist'); if (bm) bm.onclick = () => go('session', { mistakes: true });
   }
 
-  function examGate(chance) {
-    if (chance >= 0.5 || settings.examUnlockedOnce) return chooseExamMode();
+  function examGate(S) {
+    if (S.passChance >= 0.5 || settings.examUnlockedOnce) return chooseExamMode();
     modal(`<h2>עוד קצת לפני מבחן</h2>
-      <p>מבחן מלא שווה יותר כשהסיכוי לעבור מעל 50%. כרגע: <b>${pctD(chance)}</b>.</p>
+      <p>מבחן מלא שווה יותר כשהציון הצפוי מתקרב ל-26. כרגע: <b>${expD(S)}</b>.</p>
       <p class="muted">אין לחץ — אפשר גם עכשיו, רק לדעת שהציון עוד לא מייצג.</p>
       <button class="btn" id="m-learn">ללמוד עוד סבב</button>
       <button class="btn ghost" id="m-anyway">בכל זאת להתחיל</button>`, m => {
@@ -279,10 +285,12 @@
   function progressSummary(before, after) {
     const gained = after.known - before.known;
     const d = after.passChance - before.passChance;
+    const de = expected(after) - expected(before);
     return `<div class="card">
       <div class="stat-row"><span>שאלות שאתה יודע</span><b><span dir="ltr">${num(after.known)} / ${num(after.total)}</span>${gained > 0 ? ` <span class="up">${plus(gained)}</span>` : ''}</b></div>
       <div class="stat-row"><span>מוכנות</span><b>${pctD(after.readiness)} <span class="${after.readiness >= before.readiness ? 'up' : 'down'}">${signD(after.readiness - before.readiness)}</span></b></div>
-      <div class="stat-row"><span>סיכוי לעבור</span><b>${pctD(after.passChance)} <span class="${d >= 0 ? 'up' : 'down'}">${signD(d)}</span></b></div>
+      <div class="stat-row"><span>ציון צפוי במבחן</span><b>${expD(after)} ${Math.abs(de) >= 0.05 ? `<span class="${de >= 0 ? 'up' : 'down'}"><span dir="ltr">${de >= 0 ? '+' : '−'}${Math.abs(de).toFixed(1)}</span></span>` : ''}</b></div>
+      ${showChance(after) ? `<div class="stat-row"><span>סיכוי לעבור</span><b>${pctD(after.passChance)} <span class="${d >= 0 ? 'up' : 'down'}">${signD(d)}</span></b></div>` : ''}
     </div>`;
   }
 
@@ -777,7 +785,7 @@
       return `יודע <span dir="ltr">${li.known}/${li.goal}</span> · ${li.total} שאלות בתחנה`;
     }
     if (st.kind === 'review') return s === 'done' ? 'סבב חזרה על כל האזור · עברת ✓' : `סבב חזרה על כל האזור · צריך 80% בניסיון הראשון`;
-    return `סיכוי לעבור ${pctD(jev.S.passChance)} (צריך 70%) · מבחן דמה ${journey.examPassed ? '✓' : '✗'}`;
+    return `ציון צפוי ${expD(jev.S)}${showChance(jev.S) ? ` · סיכוי ${pctD(jev.S.passChance)} (צריך 70%)` : ''} · מבחן דמה ${journey.examPassed ? '✓' : '✗'}`;
   }
   function stationLabel(st) {
     const s = jev.status[st.id];
@@ -808,7 +816,7 @@
   function enterStation(id) {
     const st = J.BY_ID[id];
     if (jev.status[id] === 'locked') return toast(`התחנה נפתחת אחרי תחנה ${id - 1}`);
-    if (st.kind === 'summit') return examGate(jev.S.passChance);
+    if (st.kind === 'summit') return examGate(jev.S);
     go('session', { station: id });
   }
 
@@ -820,7 +828,7 @@
     const what = st.kind === 'learn' ? `<p>סבבים קצרים רק מהנושא הזה. התחנה נפתחת כשאתה יודע <b>${jev.info[id].goal}</b> שאלות ממנה.</p>
         <p class="muted">"יודע" = ענית נכון בפעם הראשונה, או תיקנת טעות ואז ענית נכון שוב ביום אחר. טעות מורידה את הספירה.</p>`
       : st.kind === 'review' ? `<p>סבב מעורב מכל תחנות "${z.he}". קודם השאלות שטעית בהן, אחר כך מה שמחכה לחזרה.</p><p class="muted">עוברים ב-80% בניסיון הראשון.</p>`
-      : `<p>הפסגה = מוכן למבחן לפי המד החכם:</p><ul class="plain"><li>סיכוי לעבור 70% ומעלה (עכשיו: ${pctD(jev.S.passChance)})</li><li>לעבור מבחן דמה אחד — 26 מתוך 30 ${journey.examPassed ? '✓' : ''}</li></ul>`;
+      : `<p>הפסגה = מוכן למבחן לפי המד החכם:</p><ul class="plain"><li>סיכוי לעבור 70% ומעלה — בערך ציון צפוי של 26.4 מתוך 30 (עכשיו: ${expD(jev.S)}${showChance(jev.S) ? `, סיכוי ${pctD(jev.S.passChance)}` : ''})</li><li>לעבור מבחן דמה אחד — 26 מתוך 30 ${journey.examPassed ? '✓' : ''}</li></ul>`;
     modal(`<div class="muted">${z.he} · תחנה ${id}/30</div><h2>${st.icon} ${esc(st.name)}</h2>
       <p class="muted">${stationLabel(st)}</p>${what}
       ${s === 'locked' ? '<button class="btn ghost" id="m-x">סגור</button>' : `<button class="btn" id="m-go">${st.kind === 'summit' ? '📝 למבחן דמה' : '▶ סבב בתחנה'}</button><button class="btn ghost" id="m-x">סגור</button>`}`, m => {
